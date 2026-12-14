@@ -7065,6 +7065,7 @@ function hqEdit(i){
 function hqSend(){
   const el=document.getElementById('hqIn'); if(!el||!String(el.value).trim()) return;
   if(hq.busy) return;
+  track('helper_message', {mode:hq.mode||''});
   let v=String(el.value).trim(), shown=v;
   if(hq.mode==='script' && hq.wasAI && Date.now()-(hq.aiFailAt||0)>20000 && hq.step!=='sum'){ hq.mode='ai'; hq.slyN=0; }   // повторная попытка AI
   hqSnap();
@@ -7173,6 +7174,7 @@ function hqCreate(){
   if(!type){ const ui=units.indexOf(g.unit); type = ui<=2 ? 'material' : (ui<=4 ? 'physical' : 'learning'); }
   let catId=TYPE_TO_CAT[type]; if(!state.cats.some(c=>c.id===catId)) catId=(state.cats[0]||{}).id||'';
   const vision=g.why||'';
+  track('goal_create', {type:type||'', via:'helper', mode:hq.mode||''});
   if(hqIsLong() && hq.term!=='active'){ hqCreateLong(); return; }
   state.goals.push({
     id:uid(), name:g.title, catId, kind:'numeric', type, vision,
@@ -9309,6 +9311,16 @@ function snoozeUpdate(){
    В примере (state.demo) не спрашиваем: это не настоящий успех.
    Счётчик дней — в отдельном ключе localStorage, не в state: в копию не
    попадает. Браузер/PWA и сборки 1.7.3 (нет openStore) — окна нет. */
+/* 1.7.11: статистика использования — Google Analytics для Firebase через мост.
+   В браузере, PWA и старых сборках (нет logEvent) ничего не происходит.
+   В примере (state.demo) не считаем: это не настоящее использование. */
+function track(name, params){
+  try{
+    if(state && state.demo) return;
+    if(typeof AndroidBridge!=='undefined' && typeof AndroidBridge.logEvent==='function')
+      AndroidBridge.logEvent(name, params ? JSON.stringify(params) : '');
+  }catch(e){}
+}
 const RATE_KEY      = 'planner_rate';
 const RATE_MIN_DAYS = 3;
 const RATE_SNOOZE   = 7*864e5;
@@ -9337,8 +9349,29 @@ function rateDayClosed(){
   return list.length>0 && list.every(t=>t.done && !t.skipped);
 }
 // вызывается после отметки задачи / достижения цели; kind: 'day' | 'goal'
+/* 1.7.10: в сборках с мостом requestReview — встроенное окно Google Play (In-App Review).
+   По правилам API перед ним ничего не спрашиваем и кнопкой его не вызываем: в момент успеха
+   просто просим Play показать окно. Покажет ли — решает Play (квота, уже оценил, установка
+   не из Play — тогда ничего не произойдёт). Свой интервал: не чаще раза в 30 дней, до 4 раз. */
+const RATE_NATIVE_GAP = 30*864e5, RATE_NATIVE_MAX = 4;
+function rateHasNative(){
+  return typeof AndroidBridge!=='undefined' && typeof AndroidBridge.requestReview==='function';
+}
 function rateOnSuccess(kind){
+  track(kind==='goal' ? 'goal_achieved' : 'task_done');
   if(!rateCanOpenStore() || state.demo) return;
+  if(rateHasNative()){
+    const r=rateLoad();
+    if((r.nAsks||0)>=RATE_NATIVE_MAX || Date.now()<(r.nNextAt||0)) return;
+    if(kind==='day' && ((r.days||0)<RATE_MIN_DAYS || !rateDayClosed())) return;
+    setTimeout(()=>{
+      if(document.hidden) return;
+      if(document.getElementById('modalBg').classList.contains('show')) return; // не перебиваем другое окно
+      const q=rateLoad(); q.nAsks=(q.nAsks||0)+1; q.nNextAt=Date.now()+RATE_NATIVE_GAP; rateSave(q);
+      try{ AndroidBridge.requestReview(); }catch(e){}
+    }, 2300);
+    return;
+  }
   const r=rateLoad();
   if(r.done || r.asks>=2 || Date.now()<(r.nextAt||0)) return;
   if(kind==='day' && ((r.days||0)<RATE_MIN_DAYS || !rateDayClosed())) return;
@@ -10406,6 +10439,7 @@ function headBackTap(){
   updateHeadBack();
 }
 function switchScreen(name){
+  if(curScreen!==name) track('screen_open', {screen:name});
   curScreen=name;
   selectedTaskId=null;
   document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));
@@ -11124,6 +11158,7 @@ function saveGoal(){
       toast(t('gt.updated'));
     }else{
       if(factValue!==null){ factDate=today; }
+      track('goal_create', {type:goalType||'', via:'form'});
       state.goals.push({
         id:uid(), name:goalName, catId, kind:'numeric', type:goalType, vision,
         start, target, unit, numeric:{start,target,unit},
@@ -11474,6 +11509,9 @@ function renderThemeModal(){
       <div id="backupBtns" class="bk-btns"></div>
       <div class="hint" id="backupInfo" style="margin-top:12px;text-align:center"></div>
     </div>
+    ${rateCanOpenStore() ? `<div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--line)">
+      <button class="ghost" style="width:100%" onclick="closeModal();try{AndroidBridge.openStore()}catch(e){}">⭐ ${tr('rate.btn')}</button>
+    </div>` : ''}
   `);
   renderNotifSettings();
   renderBackupButtons();

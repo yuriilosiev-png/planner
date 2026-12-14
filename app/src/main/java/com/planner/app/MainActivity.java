@@ -101,6 +101,8 @@ public class MainActivity extends Activity {
     private volatile String pendingOpen = null;
 
     private WebView webView;
+    // 1.7.11: Google Analytics для Firebase (null, если сборка без google-services.json)
+    private com.google.firebase.analytics.FirebaseAnalytics analytics;
 
     // Путь берётся из сборки: /planner/ у боевой версии, /planner-test/ у тестовой.
     private static final String PAGES_URL =
@@ -151,6 +153,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sInstance = new WeakReference<>(this);
+        try {
+            analytics = com.google.firebase.analytics.FirebaseAnalytics.getInstance(this);
+        } catch (Throwable t) {
+            analytics = null;   // сборка без Firebase (planner-test) — просто не считаем
+        }
 
         // ---- EDGE-TO-EDGE ----
         // 1.7.10: по замечанию Play Console убраны setStatusBarColor/setNavigationBarColor
@@ -989,6 +996,73 @@ public class MainActivity extends Activity {
         public String takePendingDone() {
             final MainActivity a = activityRef.get();
             return a == null ? "[]" : DoneReceiver.takePending(a);
+        }
+
+        /** 1.7.10: есть ли встроенное окно оценки Google Play. */
+        @JavascriptInterface
+        public boolean hasInAppReview() {
+            return true;
+        }
+
+        /** 1.7.10: показать встроенное окно оценки Google Play (In-App Review API).
+         *  Покажет ли его Play — решает сам Play (квота, уже оценил, установка не из Play):
+         *  приложение об этом не узнаёт и продолжает работу как обычно. */
+        @JavascriptInterface
+        public void requestReview() {
+            final MainActivity a = activityRef.get();
+            if (a == null) return;
+            a.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        final com.google.android.play.core.review.ReviewManager rm =
+                            com.google.android.play.core.review.ReviewManagerFactory.create(a);
+                        rm.requestReviewFlow().addOnCompleteListener(task -> {
+                            if (task.isSuccessful() && !a.isFinishing()) {
+                                rm.launchReviewFlow(a, task.getResult());
+                            } else {
+                                Log.w(TAG, "requestReviewFlow failed", task.getException());
+                            }
+                        });
+                    } catch (Exception e) {
+                        Log.w(TAG, "in-app review unavailable", e);
+                    }
+                }
+            });
+        }
+
+        /** 1.7.11: событие статистики (Google Analytics для Firebase).
+         *  name — латиница, цифры, «_», до 40 символов; params — JSON-объект или пусто. */
+        @JavascriptInterface
+        public void logEvent(final String name, final String paramsJson) {
+            final MainActivity a = activityRef.get();
+            if (a == null || a.analytics == null || name == null) return;
+            if (!name.matches("[a-z][a-z0-9_]{0,39}")) return;
+            a.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Bundle b = new Bundle();
+                        if (paramsJson != null && !paramsJson.isEmpty()) {
+                            org.json.JSONObject o = new org.json.JSONObject(paramsJson);
+                            java.util.Iterator<String> it = o.keys();
+                            int n = 0;
+                            while (it.hasNext() && n < 25) {
+                                String k = it.next();
+                                if (!k.matches("[a-z][a-z0-9_]{0,39}")) continue;
+                                Object v = o.get(k);
+                                if (v instanceof Integer || v instanceof Long) b.putLong(k, ((Number) v).longValue());
+                                else if (v instanceof Number) b.putDouble(k, ((Number) v).doubleValue());
+                                else { String sv = String.valueOf(v); b.putString(k, sv.length() > 100 ? sv.substring(0, 100) : sv); }
+                                n++;
+                            }
+                        }
+                        a.analytics.logEvent(name, b);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "logEvent failed", t);
+                    }
+                }
+            });
         }
 
         /** Открыть страницу приложения в Google Play (кнопка «Обновить»). */
